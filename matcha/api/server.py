@@ -5,6 +5,7 @@ import os
 from contextlib import asynccontextmanager
 from typing import Any, Protocol
 
+import anyio
 import numpy as np
 import soundfile as sf
 from fastapi import FastAPI, HTTPException, Response
@@ -42,6 +43,7 @@ class TTSRequest(BaseModel):
     speaking_rate: float | None = Field(default=None, gt=0)
     speaker_id: int | None = Field(default=None, ge=0)
     denoiser_strength: float | None = Field(default=None, ge=0)
+    response_format: str = Field(default="wav")
 
     @field_validator("text")
     @classmethod
@@ -51,8 +53,26 @@ class TTSRequest(BaseModel):
             raise ValueError("text must not be empty")
         return trimmed
 
+    @field_validator("response_format")
+    @classmethod
+    def validate_response_format(cls, value: str) -> str:
+        allowed = {"wav", "pcm_s16le"}
+        if value not in allowed:
+            raise ValueError(f"response_format must be one of {sorted(allowed)}")
+        return value
 
-def create_app(engine: TTSEngineProtocol | None = None) -> FastAPI:
+
+def _parse_bool(value: str | None, default: bool) -> bool:
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def create_app(
+    engine: TTSEngineProtocol | None = None,
+    max_in_flight: int | None = None,
+    reject_when_busy: bool | None = None,
+) -> FastAPI:
     if engine is None:
         from matcha.api.engine import MatchaTTSEngine
 
@@ -61,6 +81,14 @@ def create_app(engine: TTSEngineProtocol | None = None) -> FastAPI:
     else:
         app_engine = engine
         auto_load = False
+
+    if max_in_flight is None:
+        max_in_flight = int(os.getenv("MATCHA_API_MAX_IN_FLIGHT", "1"))
+    if max_in_flight <= 0:
+        raise ValueError("max_in_flight must be > 0")
+
+    if reject_when_busy is None:
+        reject_when_busy = _parse_bool(os.getenv("MATCHA_API_REJECT_WHEN_BUSY"), default=True)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -77,6 +105,8 @@ def create_app(engine: TTSEngineProtocol | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.tts_engine = app_engine
+    app.state.inflight_limiter = anyio.CapacityLimiter(total_tokens=max_in_flight)
+    app.state.reject_when_busy = reject_when_busy
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
@@ -91,12 +121,27 @@ def create_app(engine: TTSEngineProtocol | None = None) -> FastAPI:
     @app.post(
         "/v1/tts",
         response_class=Response,
-        responses={200: {"content": {"audio/wav": {}}}},
+        responses={
+            200: {"content": {"audio/wav": {}, "application/octet-stream": {}}},
+            429: {"description": "Replica is busy"},
+        },
     )
     async def text_to_speech(payload: TTSRequest) -> Response:
         tts_engine: TTSEngineProtocol = app.state.tts_engine
         if not tts_engine.loaded:
             raise HTTPException(status_code=503, detail="TTS engine is not ready")
+
+        limiter = app.state.inflight_limiter
+        acquired = False
+        if app.state.reject_when_busy:
+            try:
+                limiter.acquire_nowait()
+                acquired = True
+            except anyio.WouldBlock as exc:
+                raise HTTPException(status_code=429, detail="Replica is busy, retry on another replica") from exc
+        else:
+            await limiter.acquire()
+            acquired = True
 
         try:
             audio, metadata = await run_in_threadpool(
@@ -114,8 +159,10 @@ def create_app(engine: TTSEngineProtocol | None = None) -> FastAPI:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except Exception as exc:  # pragma: no cover - guard for operational issues
             raise HTTPException(status_code=500, detail="Audio synthesis failed") from exc
+        finally:
+            if acquired:
+                limiter.release()
 
-        wav_bytes = _to_wav_bytes(audio, tts_engine.sample_rate)
         headers = {
             "X-Matcha-RTF": f"{metadata['matcha_rtf']:.4f}",
             "X-Total-RTF": f"{metadata['total_rtf']:.4f}",
@@ -123,7 +170,13 @@ def create_app(engine: TTSEngineProtocol | None = None) -> FastAPI:
             "X-Audio-Ms": f"{metadata['audio_seconds'] * 1000:.2f}",
             "X-Model": metadata["model"],
             "X-Device": metadata["device"],
+            "X-Sample-Rate": str(tts_engine.sample_rate),
+            "X-Audio-Encoding": payload.response_format,
         }
+        if payload.response_format == "pcm_s16le":
+            return Response(content=_to_pcm16le_bytes(audio), media_type="application/octet-stream", headers=headers)
+
+        wav_bytes = _to_wav_bytes(audio, tts_engine.sample_rate)
         return Response(content=wav_bytes, media_type="audio/wav", headers=headers)
 
     return app
@@ -133,6 +186,12 @@ def _to_wav_bytes(audio: np.ndarray, sample_rate: int) -> bytes:
     buffer = io.BytesIO()
     sf.write(buffer, audio, sample_rate, format="WAV", subtype="PCM_16")
     return buffer.getvalue()
+
+
+def _to_pcm16le_bytes(audio: np.ndarray) -> bytes:
+    pcm = np.clip(audio, -1.0, 1.0)
+    return (pcm * 32767.0).astype("<i2").tobytes()
+
 
 def run() -> None:
     import uvicorn

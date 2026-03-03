@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import anyio
 import numpy as np
 from fastapi.testclient import TestClient
 
@@ -62,10 +63,23 @@ def test_tts_returns_wav_audio():
 
     assert response.status_code == 200
     assert response.headers["content-type"] == "audio/wav"
+    assert response.headers["x-audio-encoding"] == "wav"
+    assert response.headers["x-sample-rate"] == "22050"
     assert response.headers["x-model"] == "fake_model"
     assert response.headers["x-device"] == "cpu"
     assert "x-total-rtf" in response.headers
     assert len(response.content) > 44  # wav header size
+
+
+def test_tts_returns_raw_pcm_audio():
+    client = TestClient(create_app(engine=FakeEngine()))
+    response = client.post("/v1/tts", json={"text": "hello world", "response_format": "pcm_s16le"})
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/octet-stream"
+    assert response.headers["x-audio-encoding"] == "pcm_s16le"
+    assert response.headers["x-sample-rate"] == "22050"
+    assert len(response.content) == 2205 * 2  # int16 mono samples
 
 
 def test_tts_rejects_blank_text():
@@ -79,3 +93,21 @@ def test_tts_rejects_when_engine_not_ready():
     response = client.post("/v1/tts", json={"text": "hello world"})
     assert response.status_code == 503
 
+
+def test_tts_rejects_when_replica_is_busy():
+    app = create_app(engine=FakeEngine(), max_in_flight=1, reject_when_busy=True)
+
+    class BusyLimiter:
+        def acquire_nowait(self):
+            raise anyio.WouldBlock
+
+        async def acquire(self):
+            return None
+
+        def release(self):
+            return None
+
+    app.state.inflight_limiter = BusyLimiter()
+    client = TestClient(app)
+    response = client.post("/v1/tts", json={"text": "hello world"})
+    assert response.status_code == 429

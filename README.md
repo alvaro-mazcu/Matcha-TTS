@@ -127,6 +127,7 @@ Service defaults:
 - Host: `0.0.0.0`
 - Port: `8001`
 - Endpoint: `POST /v1/tts`
+- Response format: `wav` by default (`response_format` can be `wav` or `pcm_s16le`)
 
 Example request:
 
@@ -136,6 +137,22 @@ curl -X POST "http://127.0.0.1:8001/v1/tts" \
   --data '{"text":"Speed matters for production text to speech.","steps":6}' \
   --output output.wav
 ```
+
+Raw PCM request (better for sentence-level fan-out + backend concatenation):
+
+```bash
+curl -X POST "http://127.0.0.1:8001/v1/tts" \
+  -H "Content-Type: application/json" \
+  --data '{"text":"Sentence one.","response_format":"pcm_s16le"}' \
+  --output sentence1.pcm
+```
+
+Scale controls for high request volume:
+
+- `MATCHA_API_MAX_IN_FLIGHT`: max concurrent syntheses per replica (`1` recommended per model instance).
+- `MATCHA_API_REJECT_WHEN_BUSY`: when `true`, return HTTP `429` immediately instead of queueing.
+
+This is useful when your backend fans out sentence calls in parallel: busy replicas fail fast and the caller can retry another replica behind the load balancer.
 
 Build and run with Docker + Makefile:
 
