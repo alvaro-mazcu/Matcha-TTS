@@ -40,3 +40,22 @@ train-ljspeech-min: ## Train the model with minimum memory
 
 start_app: ## Start the app
 	python matcha/app.py
+
+API_IMAGE ?= matcha-tts-api
+API_CONTAINER ?= matcha-tts-api
+API_HOST_PORT ?= 8001
+
+api-serve: ## Run FastAPI server locally (port 8001)
+	python -m matcha.api.server
+
+api-build: ## Build FastAPI Docker image
+	docker build -t $(API_IMAGE) .
+
+api-run: ## Run FastAPI Docker container on port 8001
+	docker run -d --rm --name $(API_CONTAINER) -p $(API_HOST_PORT):8001 $(API_IMAGE)
+
+api-stop: ## Stop FastAPI Docker container
+	docker stop $(API_CONTAINER)
+
+api-logs: ## Tail FastAPI Docker logs
+	docker logs -f $(API_CONTAINER)

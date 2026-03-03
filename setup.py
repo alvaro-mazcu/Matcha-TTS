@@ -46,6 +46,7 @@ setup(
             "matcha-tts=matcha.cli:cli",
             "matcha-tts-app=matcha.app:main",
             "matcha-tts-get-durations=matcha.utils.get_durations_from_trained_model:main",
+            "matcha-tts-api=matcha.api.server:run",
         ]
     },
     ext_modules=cythonize(exts, language_level=3),

@@ -24,13 +24,20 @@ critical_logger.setLevel(logging.CRITICAL)
 # Intializing the phonemizer globally significantly reduces the speed
 # now the phonemizer is not initialising at every call
 # Might be less flexible, but it is much-much faster
-global_phonemizer = phonemizer.backend.EspeakBackend(
-    language="en-us",
-    preserve_punctuation=True,
-    with_stress=True,
-    language_switch="remove-flags",
-    logger=critical_logger,
-)
+global_phonemizer = None
+_phonemizer_init_error = None
+
+try:
+    global_phonemizer = phonemizer.backend.EspeakBackend(
+        language="en-us",
+        preserve_punctuation=True,
+        with_stress=True,
+        language_switch="remove-flags",
+        logger=critical_logger,
+    )
+except RuntimeError as exc:
+    _phonemizer_init_error = exc
+    critical_logger.warning("espeak backend unavailable; text phonemization will fail until espeak is installed.")
 
 
 # Regular expression matching whitespace:
@@ -104,6 +111,13 @@ def transliteration_cleaners(text):
 
 def english_cleaners2(text):
     """Pipeline for English text, including abbreviation expansion. + punctuation + stress"""
+    if global_phonemizer is None:
+        raise RuntimeError(
+            "espeak is required for phonemization but is not installed. "
+            "Install it, then retry (macOS: `brew install espeak`; Ubuntu/Debian: "
+            "`sudo apt-get install espeak-ng`)."
+        ) from _phonemizer_init_error
+
     text = convert_to_ascii(text)
     text = lowercase(text)
     text = expand_abbreviations(text)

@@ -114,6 +114,41 @@ matcha-tts --text "<INPUT TEXT>" --temperature 0.667
 matcha-tts --text "<INPUT TEXT>" --steps 10
 ```
 
+## FastAPI service (audio response)
+
+Run locally:
+
+```bash
+python -m matcha.api.server
+```
+
+Service defaults:
+
+- Host: `0.0.0.0`
+- Port: `8001`
+- Endpoint: `POST /v1/tts`
+
+Example request:
+
+```bash
+curl -X POST "http://127.0.0.1:8001/v1/tts" \
+  -H "Content-Type: application/json" \
+  --data '{"text":"Speed matters for production text to speech.","steps":6}' \
+  --output output.wav
+```
+
+Build and run with Docker + Makefile:
+
+```bash
+make api-build
+make api-run
+curl -X POST "http://127.0.0.1:8001/v1/tts" \
+  -H "Content-Type: application/json" \
+  --data '{"text":"Hello from Matcha FastAPI"}' \
+  --output output.wav
+make api-stop
+```
+
 ## Train with your own dataset
 
 Let's assume we are training with LJ Speech
